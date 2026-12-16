@@ -13,6 +13,7 @@ Real-time vocal pitch correction for Akai MPC OS standalone devices, as a native
   - A **User** scale: tap the piano keys to choose exactly which notes it may land on.
 - **Shows what you sing:**
   - The pitch dial gives the note and how many cents off it is.
+  - Input and output level meters beside the dial, and a GRAPH page with the sung and tuned pitch over the last 8 seconds.
   - The sung key lights on the one-octave piano, and its exact key and octave show on the four-octave range strip.
 - **Shapes how it sounds:**
   - **Retune** (how hard notes are held), **Transition** (instant steps to slow slides between notes) and **Amount**.

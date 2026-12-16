@@ -130,7 +130,7 @@ int main(void)
         int16_t in[256], out[256];
         char sv[16];
         double ph = 0.0;
-        int saw_a = 0, saw_c = 0, reports = 0, polls_moved = 0, held_moved = 0, dial_a = 0;
+        int saw_a = 0, saw_c = 0, reports = 0, polls_moved = 0, held_moved = 0, dial_a = 0, fall_moved = 0;
         char rev[16] = "", last_rev[16] = "";
         for (int blk = 0; blk < 1100; ++blk) {
             double f = blk < 450 ? 220.0 : 261.63;            /* A3, then C4 */
@@ -145,7 +145,7 @@ int main(void)
             e->get_param(s, "sung", sv, sizeof sv);
             if (blk % 34 == 0) {                              /* the wrapper's display_rev poll: every ~100 ms */
                 e->get_param(s, "display_rev", rev, sizeof rev);
-                if (strcmp(rev, last_rev)) { polls_moved++; if (blk > 250 && blk < 440) held_moved++; }
+                if (strcmp(rev, last_rev)) { if (blk < 800) polls_moved++; else fall_moved++; if (blk > 250 && blk < 440) held_moved++; }
                 snprintf(last_rev, sizeof last_rev, "%s", rev);
             }
             if (blk == 400) {
@@ -161,11 +161,24 @@ int main(void)
             }
             if (blk > 600 && blk < 790 && !strcmp(sv, "1")) saw_c = 1;
             if (blk == 1090) CHECK(!strcmp(sv, "0"), "sung key goes dark after the voice stops (%s)", sv);
+            if (blk == 400) {                                 /* the meters and the graph on a held A3 (MIDI 57: 210 above C2) */
+                char li[16], lo[16], pi[16], po[16];
+                e->get_param(s, "level_in", li, sizeof li); e->get_param(s, "level_out", lo, sizeof lo);
+                e->get_param(s, "pitch_in", pi, sizeof pi); e->get_param(s, "pitch_out", po, sizeof po);
+                CHECK(atoi(li) > 50 && atoi(lo) > 50, "the meters show the voice in and out (%s %%, %s %%)", li, lo);
+                CHECK(abs(atoi(pi) - 210) <= 3 && abs(atoi(po) - 210) <= 3, "the graph shows A3 sung and tuned (%s, %s of 480)", pi, po);
+            }
+            if (blk == 1099) {
+                char li[16], lo[16];
+                e->get_param(s, "level_in", li, sizeof li); e->get_param(s, "level_out", lo, sizeof lo);
+                CHECK(atoi(li) <= 50 && atoi(lo) <= 50, "the meters fall at 30 dB a second after the voice stops (%s, %s after 0.9 s)", li, lo);
+            }
         }
         CHECK(saw_a, "singing A3 lights the A key");
         CHECK(saw_c, "moving to C4 lights the C key");
         CHECK(reports == 0, "sung key and dial changes never ask for a screen rebuild (%d reports)", reports);
-        CHECK(polls_moved >= 3 && polls_moved <= 10, "the live display moves only when something changes (%d of 32 polls)", polls_moved);
+        CHECK(polls_moved >= 3 && polls_moved <= 10, "the live display moves only when something changes (%d of 24 polls while singing)", polls_moved);
+        CHECK(fall_moved <= 9, "after the voice stops, only the meters' fall moves it (%d of 9 polls)", fall_moved);
         CHECK(held_moved == 0, "a held note leaves the screen still (%d polls moved)", held_moved);
         e->destroy(s);
     }

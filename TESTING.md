@@ -66,6 +66,9 @@ The skin artwork is pre-drawn (`vst/artwork`, `vst/images`); `tools/make_skin_ar
 | 22 | Open a project saved with 1.1.0 | Retune comes back converted (old 0 ms = 100 %, old 25 ms = 75 %) |
 | 23 | Open a project saved with 1.2.x | Sounds the same as before: Transition is set to match its Retune |
 | 24 | **1.4.2 (new wrapper):** track edit → automation, turn the Q-Links | Each Q-Link moves its parameter and stays there (before, they snapped back). Back on the plugin screen, the Voice and Theme arrows, Key / Scale lists and note keys still update |
+| 25 | **SDK meters and graph:** insert Tuney, play a vocal | The page comes up whole (not blank: a blank page means MPC refused the SDK Meter or Plotter). The two meters either side of the dial move with the voice (IN left, OUT right) and fall when it stops |
+| 26 | Open the GRAPH page while singing | Two lines scroll left over about 8 seconds: the sung pitch (white) and the tuned pitch (green), C2..C6 up the box; the IN / OUT meters move |
+| 27 | Sing a long phrase with the screen open, ECO off and on | No crackle that wasn't there before (the screen reports now come from the wrapper's own thread, 20 a second, not the audio thread) |
 
 Latency follows Voice (the minimum this shifter allows: two periods of the range's lowest note): about 12 ms (Soprano, from F#3),
 15 (Alto, from C#3), 19 (Tenor, from A2), 25 (Baritone, from E2). Pick the highest Voice whose lowest note your singer stays above.

@@ -32,3 +32,7 @@ theme_prev
 theme_next
 transition
 sung_key
+level_in
+level_out
+pitch_in
+pitch_out

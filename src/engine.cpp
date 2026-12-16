@@ -110,6 +110,11 @@ struct Tuney {
     unsigned display_rev = 0;
     int dial_note = 0;          /* 0: nothing sung, 1..12: C..B */
     int dial_cents = 0;         /* 0: blank, 1..101: -50..+50 cents */
+    /* the meters and the pitch graph (Akai SDK Meter and Plotter widgets, drawn by MPC from these parameters): levels in %
+     * of a -60..0 dB scale, pitches in tenths of a semitone above C2 (MIDI 36..84 -> 0..480). Reported through display_rev
+     * too, from the wrapper's own thread (vst.json DISPLAY_REV_THREAD), never from the audio thread. */
+    int level_in = 0, level_out = 0, pitch_in = 0, pitch_out = 0;
+    float lvl_in = 0.0f, lvl_out = 0.0f;   /* smoothed levels, 0..100 */
     int dial_touched = 0, dial_report = 0;   /* a tap on the dial moved the host's copy of a display value (bit 0 note,
                                               * 1 cents): report the engine's again (mpc_engine_changed) */
 
@@ -272,6 +277,11 @@ static void update_pitch(Tuney *p)
         p->period = clampf((float)SR / hz, 20.0f, (float)p->lim);
         float midi = 69.0f + 12.0f * log2f(hz / p->ref);
         p->last_midi = midi;
+        {   /* the graph: the sung pitch and where the correction takes it (held through gaps: the line stays put) */
+            int pi = (int)lrintf(clampf((midi - 36.0f) * 10.0f, 0.0f, 480.0f));
+            int po = (int)lrintf(clampf((midi + p->shift - 36.0f) * 10.0f, 0.0f, 480.0f));
+            if (abs(pi - p->pitch_in) >= 2 || abs(po - p->pitch_out) >= 2) { p->pitch_in = pi; p->pitch_out = po; ++p->display_rev; }   /* 20 cents: a held note stays still */
+        }
         {   /* the sung note, for the keys and the range strip: steady for ~6 ms, at most ~20 changes a second */
             int m = (int)lrintf(midi);
             if (m == p->sung_cand) ++p->sung_run; else { p->sung_cand = m; p->sung_run = 1; }
@@ -516,7 +526,8 @@ static void set_param(void *inst, const char *key, const char *val)
     }
     if (!strcmp(key, "bypass")) p->bypass = i ? 1 : 0;
     else if (!strcmp(key, "theme")) p->theme = (int)clampf((float)i, 0, 3);
-    else if (!strcmp(key, "signal") || !strcmp(key, "sung") || !strcmp(key, "sung_key")) {}   /* display only: the engine sets them */
+    else if (!strcmp(key, "signal") || !strcmp(key, "sung") || !strcmp(key, "sung_key") || !strncmp(key, "level_", 6) ||
+             !strcmp(key, "pitch_in") || !strcmp(key, "pitch_out")) {}   /* display only: the engine sets them */
     else if (!strcmp(key, "dial_note")) p->dial_touched |= 1;      /* display only: a tap on the dial; put it back */
     else if (!strcmp(key, "dial_cents")) p->dial_touched |= 2;
     else if (!strcmp(key, "voice")) { i = (int)clampf((float)i, 0, 3); if (i != p->voice) set_voice(p, i); }
@@ -562,6 +573,10 @@ static int get_param(void *inst, const char *key, char *buf, int len)
     Tuney *p = static_cast<Tuney *>(inst);
     if (!p || !key || !buf || len <= 0) return 0;
     if (!strcmp(key, "display_rev")) return snprintf(buf, (size_t)len, "%u", p->display_rev);
+    if (!strcmp(key, "level_in")) return snprintf(buf, (size_t)len, "%d", p->level_in);
+    if (!strcmp(key, "level_out")) return snprintf(buf, (size_t)len, "%d", p->level_out);
+    if (!strcmp(key, "pitch_in")) return snprintf(buf, (size_t)len, "%d", p->pitch_in);
+    if (!strcmp(key, "pitch_out")) return snprintf(buf, (size_t)len, "%d", p->pitch_out);
     /* the dial's pictures (filmstrip meters): a third of a step over the frame, so it lands on that frame whether MPC
      * rounds or truncates value x (frames - 1) */
     if (!strcmp(key, "dial_note")) return snprintf(buf, (size_t)len, "%d.3", p->dial_note);
@@ -669,6 +684,7 @@ static void process(void *inst, const int16_t *in_lr, int16_t *out_lr, int frame
 
     /* read the finished output, `latency` samples behind the input */
     const float byp_target = p->bypass ? 1.0f : 0.0f, byp_step = 1.0f / 441.0f;   /* 10 ms crossfade */
+    float pk_in = 0.0f, pk_out = 0.0f;
     for (int i = 0; i < frames; ++i) {
         long long t = p->w - frames + i - p->latency;
         int ri = (int)(t & RMASK);
@@ -681,8 +697,22 @@ static void process(void *inst, const int16_t *in_lr, int16_t *out_lr, int frame
             p->byp_mix = byp_target > p->byp_mix ? fminf(byp_target, p->byp_mix + byp_step)
                                                  : fmaxf(byp_target, p->byp_mix - byp_step);
         float dl = t < 0 ? 0.0f : p->in_l[ri], dr = t < 0 ? 0.0f : p->in_r[ri];
-        out_lr[2 * i] = to_s16(wl + (dl - wl) * p->byp_mix);
-        out_lr[2 * i + 1] = to_s16(wr + (dr - wr) * p->byp_mix);
+        float ol = wl + (dl - wl) * p->byp_mix, orr = wr + (dr - wr) * p->byp_mix;
+        out_lr[2 * i] = to_s16(ol);
+        out_lr[2 * i + 1] = to_s16(orr);
+        pk_out = fmaxf(pk_out, fmaxf(fabsf(ol), fabsf(orr)));
+        pk_in = fmaxf(pk_in, fmaxf(fabsf(in_lr[2 * i] / 32768.0f), fabsf(in_lr[2 * i + 1] / 32768.0f)));
+    }
+
+    /* the meters: block peaks on a -60..0 dB scale, up at once, down at 30 dB a second; whole % steps only */
+    const float fall = 50.0f * frames / SR;          /* 30 dB/s = 50 %/s of the 60 dB scale */
+    float in_pc = pk_in > 0.001f ? clampf((20.0f * log10f(pk_in) + 60.0f) * (100.0f / 60.0f), 0.0f, 100.0f) : 0.0f;
+    float out_pc = pk_out > 0.001f ? clampf((20.0f * log10f(pk_out) + 60.0f) * (100.0f / 60.0f), 0.0f, 100.0f) : 0.0f;
+    p->lvl_in = fmaxf(in_pc, p->lvl_in - fall);
+    p->lvl_out = fmaxf(out_pc, p->lvl_out - fall);
+    int li = (int)p->lvl_in, lo = (int)p->lvl_out;
+    if (abs(li - p->level_in) >= 2 || abs(lo - p->level_out) >= 2 || (li == 0) != (p->level_in == 0) || (lo == 0) != (p->level_out == 0)) {
+        p->level_in = li; p->level_out = lo; ++p->display_rev;   /* 2 % steps: a steady level stays still */
     }
 }
 

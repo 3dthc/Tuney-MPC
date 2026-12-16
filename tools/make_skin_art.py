@@ -10,6 +10,7 @@ theme with when=theme:<n>, so MPC swaps them as the THEME selector changes.
 All of it is committed, so a normal build (tools/build_port.sh) does not run this; run it after changing the design.
 Coordinates are the skin's (1280 x 628); layout.conf's are the same plus 86 on y.
 """
+import json
 import math
 import os
 
@@ -51,6 +52,15 @@ KNOB_X = tuple(k[2] for k in KNOBS)
 TUNE_R = 26
 TUNE_KNOBS = ((466, 324), (814, 324))                                              # freq, cents: the dial's lower corners
 TUNES = [("freq", "FREQ", TUNE_KNOBS[0]), ("cents", "CENTS", TUNE_KNOBS[1])]
+# the level meters either side of the dial (Akai SDK Meter widgets that skin_post.py adds): input left, output right
+METER_W, METER_H, METER_Y = 14, 182, 100
+METERS = (("level_in", 458), ("level_out", 808))                                     # key, x
+# the GRAPH page: the sung pitch and the tuned pitch over the last seconds (two SDK Plotters, skin_post.py), C2..C6 up
+# the box, with its own two meters at the right
+GRAPH = (96, 104, 1080, 496)                                                        # x, y, w, h
+GRAPH_METERS = (("level_in", 1204, "IN"), ("level_out", 1232, "OUT"))
+GRAPH_METER_H = 456
+SUNG_LINE, TUNED_LINE = "b3ffffff", "ff5ef0a0"                                      # AARRGGBB, as MPC takes them
 
 # ---------------------------------------------------------------- themes
 # f0/f1: gradient stops. nat/sharp: (face0, face1, stroke, ink) for a lit and an unlit key. led_*: the lit key's bar.
@@ -478,6 +488,60 @@ def render_pngs(items):
         b.close()
 
 
+def meter_svg(w, h, lit):
+    """a level meter: unlit (a dark segmented track) or lit (green to amber to red, revealed by MPC up to the level)"""
+    seg, gap = 4, 2
+    o = ['<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d"><defs><linearGradient id="m" x1="0" y1="%d" x2="0" y2="0" gradientUnits="userSpaceOnUse">'
+         '<stop stop-color="#2fd27a"/><stop offset=".7" stop-color="#2fd27a"/><stop offset=".85" stop-color="#f2c53a"/>'
+         '<stop offset="1" stop-color="#ff4a3d"/></linearGradient></defs>' % (w, h, h)]
+    if not lit:
+        o.append('<rect width="%d" height="%d" rx="3" fill="#08090b"/><rect x=".5" y=".5" width="%d" height="%d" rx="3" fill="none" stroke="#fff" stroke-opacity=".12"/>' % (w, h, w - 1, h - 1))
+    for y in range(h - 2 - seg, 1, -(seg + gap)):
+        o.append('<rect x="2" y="%d" width="%d" height="%d" rx="1" fill="%s"/>' % (y, w - 4, seg, "url(#m)" if lit else "#1d2126"))
+    o.append("</svg>")
+    return "".join(o)
+
+
+def graph_background(slug, t):
+    """the GRAPH page: the header with the title and a key to the lines, and the pitch box with a line per semitone, C labelled"""
+    fin = FINISH[slug]
+    gx, gy, gw, gh = GRAPH
+    o = ['<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="628" viewBox="0 0 1280 628">', "<defs>",
+         grad("bg", t["bg"]), grad("hdr", t["hdr"]), grad("pnl", t["panel"]), gloss_grad(fin["gloss"]), common_defs(),
+         "<style>%s</style>" % FONT_CSS, "</defs>", '<rect width="1280" height="628" fill="url(#bg)"/>']
+    if fin["brushed"]:
+        o.append('<rect width="1280" height="628" filter="url(#brushed)" opacity="%g"/>' % fin["brushed"])
+    if fin["grain"]:
+        o.append('<rect width="1280" height="628" filter="url(#grain)" opacity="%g"/>' % fin["grain"])
+    o.append('<rect width="1280" height="%d" fill="url(#hdr)" filter="url(#drop)"/>' % HDR_H)
+    o.append('<rect width="1280" height="34" fill="url(#gloss)" opacity=".7"/>')
+    o.append('<path d="M0 .5H1280" stroke="#fff" stroke-opacity=".18"/><path d="M0 %gH1280" stroke="#000" stroke-opacity=".45"/>' % (HDR_H - .5))
+    o.append('<text x="30" y="44" textLength="%d" lengthAdjust="spacing" style="%s;font-weight:700;font-size:36px" fill="%s">TUNEY</text>' % (TITLE_W, TF, t["ink"]))
+    o.append('<text x="31" y="66" textLength="%d" lengthAdjust="spacing" style="%s;font-weight:600;font-size:14px" fill="%s">PITCH CORRECTION</text>' % (TITLE_W - 1, TF, t["sub"]))
+    o.append('<text x="230" y="50" style="%s;font-weight:600;font-size:19px;letter-spacing:3px" fill="%s">PITCH GRAPH</text>' % (TF, t["dim"]))
+    for i, (label, colour) in enumerate((("SUNG", "#" + SUNG_LINE[2:]), ("TUNED", "#" + TUNED_LINE[2:]))):
+        x = 900 + i * 170
+        o.append('<path d="M%d 45H%d" stroke="%s" stroke-width="4" stroke-linecap="round"%s/>' % (
+            x, x + 40, "#8a929c" if i == 0 and slug in ("white", "silver") else colour, ' stroke-opacity=".7"' if i == 0 else ""))
+        o.append('<text x="%d" y="51" style="%s;font-weight:600;font-size:17px;letter-spacing:2px" fill="%s">%s</text>' % (x + 52, TF, t["ink"], label))
+    o.append(panel("M26.5 88.5H1253.5A10 10 0 0 1 1263.5 98.5V607.5A10 10 0 0 1 1253.5 617.5H26.5A10 10 0 0 1 16.5 607.5V98.5A10 10 0 0 1 26.5 88.5Z", t, fin))
+    o.append('<rect x="%d" y="%d" width="%d" height="%d" rx="6" fill="%s"/><rect x="%d" y="%d" width="%d" height="%d" rx="6" fill="url(#inset)"/>' % (
+        gx - 4, gy - 4, gw + 8, gh + 8, t["field"], gx - 4, gy - 4, gw + 8, gh + 8))
+    span = STRIP_HI - STRIP_LO
+    for m in range(STRIP_LO, STRIP_HI + 1):
+        y = gy + gh - (m - STRIP_LO) * gh / span
+        c = m % 12 == 0
+        o.append('<path d="M%d %.1fH%d" stroke="#fff" stroke-opacity="%g"/>' % (gx, y, gx + gw, .22 if c else (.06 if m % 12 in WHITE_PC else .03)))
+        if c:
+            o.append('<text x="%d" y="%.1f" text-anchor="end" dominant-baseline="central" style="%s;font-weight:600;font-size:15px" fill="%s">C%d</text>' % (
+                gx - 12, y, TF, t["dim"], m // 12 - 1))
+    for key, x, label in GRAPH_METERS:
+        o.append('<text x="%d" y="%d" text-anchor="middle" style="%s;font-weight:600;font-size:12px;letter-spacing:1px" fill="%s">%s</text>' % (
+            x + METER_W // 2, GRAPH[1] + GRAPH_METER_H + 28, TF, t["dim"], label))
+    o.append("</svg>")
+    return "\n".join(o)
+
+
 # ---------------------------------------------------------------- layout.conf
 def layout():
     L = ["# Tuney -- 3DTHC. Written by tools/make_skin_art.py: edit the design there and rerun it, not this file.",
@@ -558,7 +622,13 @@ def layout():
             L.append('button cx=%d cy=%d w=%d h=%d key=noop label="" img=images/led_%s.png img_on=images/led_%s.png when=signal:%d' % (
                 lx, ly + Y, ls, ls, st, st, i))
     L += ["", "# Q-Links: four per column (MPC Live II: one press per column) -- the speeds and amount first, then the rest",
-          'qlinks "TUNEY" = retune,transition,amount,vibrato,humanize,freq,cents', ""]
+          'qlinks "TUNEY" = retune,transition,amount,vibrato,humanize,freq,cents', "",
+          "# the pitch graph: its two Plotters and meters are Akai SDK widgets the layout has no word for (skin_post.py adds them",
+          "# from skin_widgets.json)",
+          "[tab GRAPH]"]
+    for n, (slug, _, _) in enumerate(THEMES):
+        L.append('art file="artwork/graph_%s.svg" when=theme:%d' % (slug, n))
+    L.append("")
     return "\n".join(L)
 
 
@@ -580,6 +650,8 @@ def main():
         for r in (KNOB_R, TUNE_R):
             svg, w, h = knob_strip_svg(slug, t, r)
             items.append((os.path.join(img, "%s_knob_r%d.png" % (slug, r)), svg, w, h))
+        with open(os.path.join(VST, "artwork", "graph_%s.svg" % slug), "w") as f:
+            f.write(graph_background(slug, t) + "\n")
         for name, labels, (w, h, size), weight, colour in (("note", NOTE_LABELS, DIAL_NOTE, 700, t["note"]),
                                                            ("cents", CENTS_LABELS, DIAL_CENTS, 600, t["cents"])):
             svg, sw, sh = dial_strip_svg(t, labels, w, h, size, weight, colour, name == "note")
@@ -597,7 +669,15 @@ def main():
         items.append((os.path.join(img, "strip_glow_%s.png" % kind), strip_glow_svg(w, h), w, h))
     for state, colour in LED_STATES[1:]:
         items.append((os.path.join(img, "led_%s.png" % state), led_svg(colour), LED[2], LED[2]))
+    for lit in (0, 1):
+        for h in (METER_H, GRAPH_METER_H):
+            items.append((os.path.join(img, "meter_%d_%s.png" % (h, "on" if lit else "off")), meter_svg(METER_W, h, lit), METER_W, h))
     render_pngs(items)
+    with open(os.path.join(VST, "skin_widgets.json"), "w") as f:      # where skin_post.py puts the SDK widgets
+        json.dump({"meter_w": METER_W, "main": [[k, x, METER_Y, METER_H] for k, x in METERS],
+                   "graph": list(GRAPH), "graph_meters": [[k, x, GRAPH[1], GRAPH_METER_H] for k, x, _ in GRAPH_METERS],
+                   "sung": SUNG_LINE, "tuned": TUNED_LINE}, f, indent=1)
+        f.write("\n")
     with open(os.path.join(VST, "layout.conf"), "w") as f:
         f.write(layout())
     print("wrote %d themes: backgrounds, %d images, layout.conf" % (len(THEMES), len(items)))
